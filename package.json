@@ -1,0 +1,16 @@
+{
+  "name": "591-notifier",
+  "version": "1.0.0",
+  "description": "591 租屋新物件 LINE 通知工具",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "once": "node src/index.js --once"
+  },
+  "dependencies": {
+    "axios": "^1.7.9",
+    "dotenv": "^16.4.7",
+    "node-cron": "^3.0.3",
+    "nodemailer": "^10.6.4"
+  }
+}
