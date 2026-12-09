@@ -2,49 +2,22 @@
 
 const nodemailer = require('nodemailer');
 
-function createTransporter(config) {
-  return nodemailer.createTransport({
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+async function sendEmail(config, to, subject, html) {
+  const transporter = nodemailer.createTransport({
     host: config.smtpHost,
     port: config.smtpPort,
     secure: config.smtpPort === 465,
-    auth: {
-      user: config.emailUser,
-      pass: config.emailPass,
-    },
+    auth: { user: config.emailUser, pass: config.emailPass },
   });
-}
-
-function formatListingHtml(listing, index, total) {
-  return `
-    <div style="border:1px solid #e5e7eb;border-radius:10px;padding:16px;margin-bottom:16px;font-family:sans-serif;">
-      <div style="font-size:13px;color:#9ca3af;margin-bottom:6px;">物件 ${index} / ${total}</div>
-      <div style="font-size:17px;font-weight:700;color:#1a1a2e;margin-bottom:10px;">${listing.title}</div>
-      <table style="font-size:14px;color:#374151;border-collapse:collapse;width:100%;">
-        ${listing.houseType ? `<tr><td style="padding:3px 8px 3px 0;color:#9ca3af;white-space:nowrap;">類型</td><td>${listing.houseType}</td></tr>` : ''}
-        ${listing.region   ? `<tr><td style="padding:3px 8px 3px 0;color:#9ca3af;white-space:nowrap;">地區</td><td>${listing.region}</td></tr>` : ''}
-        ${listing.address  ? `<tr><td style="padding:3px 8px 3px 0;color:#9ca3af;white-space:nowrap;">地址</td><td>${listing.address}</td></tr>` : ''}
-        ${listing.price    ? `<tr><td style="padding:3px 8px 3px 0;color:#9ca3af;white-space:nowrap;">租金</td><td style="color:#ef4444;font-weight:600;">${listing.price}</td></tr>` : ''}
-        ${listing.size     ? `<tr><td style="padding:3px 8px 3px 0;color:#9ca3af;white-space:nowrap;">坪數</td><td>${listing.size}</td></tr>` : ''}
-        ${listing.floor    ? `<tr><td style="padding:3px 8px 3px 0;color:#9ca3af;white-space:nowrap;">樓層</td><td>${listing.floor}</td></tr>` : ''}
-        ${listing.updatedAt? `<tr><td style="padding:3px 8px 3px 0;color:#9ca3af;white-space:nowrap;">更新</td><td>${listing.updatedAt}</td></tr>` : ''}
-      </table>
-      <a href="${listing.url}" style="display:inline-block;margin-top:12px;padding:8px 16px;background:#6366f1;color:#fff;border-radius:6px;text-decoration:none;font-size:13px;font-weight:600;">查看物件 →</a>
-    </div>
-  `;
-}
-
-async function sendEmail(config, subject, html) {
-  if (!config.emailUser || !config.emailPass) {
-    console.error('Email 設定不完整，無法發送通知');
-    return false;
-  }
-
-  const transporter = createTransporter(config);
 
   try {
     await transporter.sendMail({
       from: `"591 通知" <${config.emailUser}>`,
-      to: config.emailTo || config.emailUser,
+      to,
       subject,
       html,
     });
@@ -55,43 +28,57 @@ async function sendEmail(config, subject, html) {
   }
 }
 
-async function notifyNewListings(config, listings) {
-  if (!listings.length) return;
+function row(label, value, style = '') {
+  if (!value) return '';
+  return `<tr><td style="padding:3px 8px 3px 0;color:#9ca3af;white-space:nowrap;">${label}</td><td style="${style}">${escapeHtml(value)}</td></tr>`;
+}
 
+function formatListingHtml(listing) {
+  return `
+    <div style="border:1px solid #e5e7eb;border-radius:10px;padding:16px;margin-bottom:16px;background:#fff;">
+      <div style="font-size:17px;font-weight:700;color:#1a1a2e;margin-bottom:10px;">${escapeHtml(listing.title)}</div>
+      <table style="font-size:14px;color:#374151;border-collapse:collapse;">
+        ${row('租金', listing.price, 'color:#ef4444;font-weight:600;')}
+        ${row('地址', listing.address)}
+        ${row('坪數', listing.size)}
+        ${row('樓層', listing.floor)}
+      </table>
+      <a href="${escapeHtml(listing.url)}" style="display:inline-block;margin-top:12px;padding:8px 16px;background:#6366f1;color:#fff;border-radius:6px;text-decoration:none;font-size:13px;font-weight:600;">查看物件 →</a>
+    </div>`;
+}
+
+async function notifyNewListings(config, search, listings) {
   const total = listings.length;
-  console.log(`準備發送 ${total} 則新物件通知（Email）...`);
-
-  const listingsHtml = listings.map((l, i) => formatListingHtml(l, i + 1, total)).join('');
-
   const html = `
     <div style="max-width:600px;margin:0 auto;font-family:sans-serif;background:#f9fafb;padding:24px;">
       <div style="background:#6366f1;color:#fff;border-radius:10px;padding:20px 24px;margin-bottom:20px;">
         <div style="font-size:20px;font-weight:700;">🏠 591 新物件通知</div>
-        <div style="font-size:14px;opacity:0.85;margin-top:4px;">發現 ${total} 筆新物件 · ${new Date().toLocaleString('zh-TW')}</div>
+        <div style="font-size:14px;opacity:0.85;margin-top:4px;">${escapeHtml(search.name)} · 發現 ${total} 筆新物件 · ${new Date().toLocaleString('zh-TW')}</div>
       </div>
-      ${listingsHtml}
-      <div style="text-align:center;font-size:12px;color:#9ca3af;margin-top:16px;">由 591-notifier 自動發送</div>
-    </div>
-  `;
+      ${listings.map(formatListingHtml).join('')}
+      <div style="text-align:center;font-size:12px;"><a href="${escapeHtml(search.url)}" style="color:#6366f1;">查看完整搜尋結果</a></div>
+    </div>`;
 
-  const subject = `🏠 591 新物件通知：${total} 筆 (${new Date().toLocaleDateString('zh-TW')})`;
-  const ok = await sendEmail(config, subject, html);
-
-  if (ok) {
-    console.log(`  ✓ Email 通知已發送至 ${config.emailTo || config.emailUser}`);
-  }
+  const ok = await sendEmail(config, search.email, `🏠 591 新物件（${search.name}）：${total} 筆`, html);
+  if (ok) console.log(`  [${search.name}] ✓ 已寄出通知至 ${search.email}`);
+  return ok;
 }
 
+// Goes only to the sender account, so restarting the tool doesn't email the other recipients.
 async function sendStartupNotify(config) {
+  const items = config.searches.map(s =>
+    `<li><a href="${escapeHtml(s.url)}">${escapeHtml(s.name)}</a> → ${escapeHtml(s.email)}</li>`).join('');
   const html = `
     <div style="max-width:600px;margin:0 auto;font-family:sans-serif;padding:24px;">
       <div style="background:#10b981;color:#fff;border-radius:10px;padding:20px 24px;">
         <div style="font-size:18px;font-weight:700;">✅ 591 通知工具已啟動</div>
-        <div style="font-size:14px;opacity:0.85;margin-top:8px;">時間：${new Date().toLocaleString('zh-TW')}</div>
+        <div style="font-size:14px;opacity:0.9;margin-top:8px;">排程：${escapeHtml(config.cronSchedule)}<br>時間：${new Date().toLocaleString('zh-TW')}</div>
       </div>
-    </div>
-  `;
-  await sendEmail(config, '✅ 591 通知工具已啟動', html);
+      <p style="font-size:14px;">監控中的搜尋：</p>
+      <ul style="font-size:14px;">${items}</ul>
+    </div>`;
+  const ok = await sendEmail(config, config.emailUser, '✅ 591 通知工具已啟動', html);
+  if (ok) console.log('啟動通知信已寄出（收到代表 Email 設定正確）');
 }
 
-module.exports = { sendEmail, notifyNewListings, sendStartupNotify };
+module.exports = { notifyNewListings, sendStartupNotify };

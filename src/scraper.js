@@ -1,138 +1,104 @@
 'use strict';
 
-const axios = require('axios');
+const fs = require('fs');
+const puppeteer = require('puppeteer-core');
 
-// 591 地區代碼
-const REGIONS = {
-  台北市: 1,
-  基隆市: 2,
-  新北市: 3,
-  桃園市: 6,
-  新竹縣市: 10,
-  苗栗縣: 12,
-  台中市: 13,
-  彰化縣: 15,
-  南投縣: 16,
-  雲林縣: 17,
-  嘉義縣市: 19,
-  台南市: 21,
-  高雄市: 22,
-  屏東縣: 25,
-  宜蘭縣: 26,
-  花蓮縣: 27,
-  台東縣: 28,
-};
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-// 物件類型
-const HOUSE_TYPES = {
-  整層住家: 1,
-  獨立套房: 2,
-  分租套房: 3,
-  雅房: 4,
-  車位: 5,
-};
+const BROWSER_PATHS = [
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+];
 
-const BASE_URL = 'https://rent.591.com.tw';
-const SEARCH_URL = `${BASE_URL}/home/search/rsList`;
+function findBrowser() {
+  if (process.env.BROWSER_PATH) return process.env.BROWSER_PATH;
+  return BROWSER_PATHS.find(p => fs.existsSync(p)) || null;
+}
 
-async function getSession() {
+// Runs inside the page. Groups every link to a listing page (rent.591.com.tw/<id>)
+// with its surrounding card, so it keeps working when 591 renames CSS classes.
+function collectListings() {
+  const idOf = href => (href.match(/^https?:\/\/rent\.591\.com\.tw\/(\d{6,})(?:[/?#]|$)/) || [])[1];
+  const byId = new Map();
+
+  for (const a of document.querySelectorAll('a[href]')) {
+    const id = idOf(a.href);
+    if (!id) continue;
+
+    let card = a;
+    while (card.parentElement && card.parentElement !== document.body) {
+      const ids = new Set();
+      for (const x of card.parentElement.querySelectorAll('a[href]')) {
+        const xid = idOf(x.href);
+        if (xid) ids.add(xid);
+      }
+      if (ids.size > 1) break;
+      card = card.parentElement;
+    }
+
+    const entry = byId.get(id) || { id, title: '', text: '' };
+    const title = (a.getAttribute('title') || a.innerText || '').trim().split('\n')[0];
+    if (title.length > entry.title.length) entry.title = title;
+    if (card.innerText.length > entry.text.length) entry.text = card.innerText;
+    byId.set(id, entry);
+  }
+
+  return [...byId.values()];
+}
+
+function parseCard({ id, title, text }) {
+  const lines = text.split('\n').map(s => s.trim()).filter(Boolean);
+  const price = text.match(/([\d,]+)\s*元\s*\/\s*月/);
+  const size = text.match(/([\d.]+)\s*坪/);
+  const floor = text.match(/(\d+F\s*\/\s*\d+F)/i);
+  const address = lines.find(l => /[區鄉鎮市]-/.test(l) && l !== title) || '';
+
+  return {
+    id,
+    title: title || lines[0] || '(無標題)',
+    price: price ? `${price[1]} 元/月` : '',
+    size: size ? `${size[1]} 坪` : '',
+    floor: floor ? floor[1].replace(/\s/g, '') : '',
+    address,
+    url: `https://rent.591.com.tw/${id}`,
+  };
+}
+
+async function launchBrowser() {
+  const executablePath = findBrowser();
+  if (!executablePath) {
+    throw new Error('找不到 Chrome 或 Edge，請安裝 Chrome，或在 .env 設定 BROWSER_PATH');
+  }
+  return puppeteer.launch({
+    executablePath,
+    headless: true,
+    args: ['--disable-blink-features=AutomationControlled'],
+  });
+}
+
+async function fetchListings(browser, searchUrl, maxListings) {
+  const page = await browser.newPage();
   try {
-    const res = await axios.get(BASE_URL, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.8',
-      },
-      timeout: 15000,
-    });
+    await page.setUserAgent(UA);
+    await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
 
-    // 從 response header 取得 cookie
-    const setCookieHeader = res.headers['set-cookie'] || [];
-    const cookies = setCookieHeader.map(c => c.split(';')[0]).join('; ');
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('a[href]')].some(a => /^https?:\/\/rent\.591\.com\.tw\/\d{6,}/.test(a.href)),
+      { timeout: 20000 },
+    ).catch(() => {});
+    // The list renders in stages; give the remaining cards time to appear.
+    await new Promise(r => setTimeout(r, 2000));
 
-    // 從 HTML 取得 CSRF token
-    const tokenMatch = res.data.match(/<meta name="csrf-token" content="([^"]+)"/);
-    const csrfToken = tokenMatch ? tokenMatch[1] : '';
-
-    return { cookies, csrfToken };
-  } catch (err) {
-    console.error('取得 session 失敗:', err.message);
-    return { cookies: '', csrfToken: '' };
+    const cards = await page.evaluate(collectListings);
+    if (!cards.length) {
+      console.log(`  頁面上找不到物件連結（頁面標題：${await page.title()}）`);
+    }
+    return cards.slice(0, maxListings).map(parseCard);
+  } finally {
+    await page.close();
   }
 }
 
-async function fetchListings(config) {
-  const regionCode = REGIONS[config.region] || 1;
-
-  // 組建查詢參數
-  const params = {
-    is_new_list: 1,
-    type: 1,  // 租屋列表
-    region: regionCode,
-    firstRow: 0,
-    totalRows: config.maxListings || 30,
-  };
-
-  // 加入可選篩選條件
-  if (config.rentMin) params.rentMin = config.rentMin;
-  if (config.rentMax) params.rentMax = config.rentMax;
-  if (config.houseType) {
-    const typeCode = HOUSE_TYPES[config.houseType];
-    if (typeCode) params.kind = typeCode;
-  }
-  if (config.section) params.section = config.section;  // 區域(如大安區)
-  if (config.keyword) params.keyword = config.keyword;
-
-  const { cookies, csrfToken } = await getSession();
-
-  const headers = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    'Accept': 'application/json, text/javascript, */*; q=0.01',
-    'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.8',
-    'Referer': `${BASE_URL}/`,
-    'X-Requested-With': 'XMLHttpRequest',
-    'device': 'pc',
-  };
-
-  if (csrfToken) headers['X-CSRF-TOKEN'] = csrfToken;
-  if (cookies) headers['Cookie'] = cookies;
-
-  try {
-    const res = await axios.get(SEARCH_URL, {
-      params,
-      headers,
-      timeout: 15000,
-    });
-
-    const data = res.data;
-
-    if (!data || data.status !== '200') {
-      console.error('591 API 回應異常:', JSON.stringify(data).slice(0, 200));
-      return [];
-    }
-
-    const rows = data.data?.data || [];
-    return rows.map(item => ({
-      id: String(item.post_id || item.id),
-      title: item.title || '(無標題)',
-      price: item.price ? `${item.price} 元/月` : '價格洽詢',
-      address: item.address || item.community || '',
-      region: item.section_name || '',
-      floor: item.floor ? `${item.floor}F / ${item.allfloor}F` : '',
-      size: item.area ? `${item.area} 坪` : '',
-      houseType: item.kind_name || '',
-      updatedAt: item.refreshtime || '',
-      url: `${BASE_URL}/${item.post_id}`,
-      thumbnail: item.mainimg || '',
-    }));
-  } catch (err) {
-    if (err.response) {
-      console.error(`591 API 錯誤 ${err.response.status}:`, err.response.data?.slice?.(0, 200) || '');
-    } else {
-      console.error('591 請求失敗:', err.message);
-    }
-    return [];
-  }
-}
-
-module.exports = { fetchListings, REGIONS, HOUSE_TYPES };
+module.exports = { launchBrowser, fetchListings };
