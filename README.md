@@ -59,13 +59,15 @@ EMAIL_PASS=xxxxxxxxxxxxxxxx              # 應用程式密碼
 SEARCH_1_NAME=我
 SEARCH_1_URL="https://rent.591.com.tw/..."  # 步驟 1 複製的網址，保留雙引號
 SEARCH_1_EMAIL=me@example.com              # 這組的新物件寄給誰
+SEARCH_1_CRON=*/15 * * * *                 # 這組多久檢查一次
 
 SEARCH_2_NAME=朋友
 SEARCH_2_URL="https://rent.591.com.tw/..."
 SEARCH_2_EMAIL=friend@example.com
+SEARCH_2_CRON=0 * * * *
 
 MAX_LISTINGS=30                          # 每次檢查搜尋結果的前幾筆
-CRON_SCHEDULE=*/30 * * * *               # 檢查頻率
+CRON_SCHEDULE=*/30 * * * *               # 沒填 SEARCH_N_CRON 的搜尋用這個頻率
 # BROWSER_PATH=C:\...\chrome.exe         # 找不到 Chrome / Edge 時才需要
 ```
 
@@ -98,6 +100,7 @@ npm run once   # 只檢查一次就結束，適合測試
 2. 讀取頁面上的物件，與 `data/seen.json` 裡這組搜尋已記錄的物件比對
 3. 有新物件就寄一封彙整信給這組的收件人，並記錄這些物件；沒有就等下一次排程
 
+每組搜尋依自己的排程檢查。如果兩組剛好同時到時間，會排隊一組一組檢查。
 每組搜尋分開記錄，同一個物件符合兩個人的條件時，兩個人都會收到通知。
 新增一組搜尋，或修改某組的網址或收件信箱後，那一組第一次檢查只會記錄目前的物件，不會寄信，之後新上架的物件才會通知。
 如果寄信失敗，物件不會被記錄，下次檢查會再寄一次。

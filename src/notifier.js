@@ -67,12 +67,12 @@ async function notifyNewListings(config, search, listings) {
 // Goes only to the sender account, so restarting the tool doesn't email the other recipients.
 async function sendStartupNotify(config) {
   const items = config.searches.map(s =>
-    `<li><a href="${escapeHtml(s.url)}">${escapeHtml(s.name)}</a> → ${escapeHtml(s.email)}</li>`).join('');
+    `<li><a href="${escapeHtml(s.url)}">${escapeHtml(s.name)}</a> → ${escapeHtml(s.email)}（排程：${escapeHtml(s.cron)}）</li>`).join('');
   const html = `
     <div style="max-width:600px;margin:0 auto;font-family:sans-serif;padding:24px;">
       <div style="background:#10b981;color:#fff;border-radius:10px;padding:20px 24px;">
         <div style="font-size:18px;font-weight:700;">✅ 591 通知工具已啟動</div>
-        <div style="font-size:14px;opacity:0.9;margin-top:8px;">排程：${escapeHtml(config.cronSchedule)}<br>時間：${new Date().toLocaleString('zh-TW')}</div>
+        <div style="font-size:14px;opacity:0.9;margin-top:8px;">時間：${new Date().toLocaleString('zh-TW')}</div>
       </div>
       <p style="font-size:14px;">監控中的搜尋：</p>
       <ul style="font-size:14px;">${items}</ul>

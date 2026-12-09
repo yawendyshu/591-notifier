@@ -67,14 +67,6 @@
     }
     .btn-add:hover { background: #eef2ff; }
 
-    .cron-presets { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-    .preset-btn {
-      padding: 5px 12px; border: 1.5px solid #e5e7eb; border-radius: 20px;
-      font-size: 12px; cursor: pointer; background: #fff; color: #555;
-    }
-    .preset-btn:hover, .preset-btn.active {
-      border-color: #6366f1; background: #eef2ff; color: #6366f1; font-weight: 600;
-    }
     .btn-generate {
       width: 100%; padding: 14px; background: #6366f1; color: #fff; border: none;
       border-radius: 10px; font-size: 15px; font-weight: 600; cursor: pointer; margin-top: 28px;
@@ -145,17 +137,7 @@
   <div id="searchList"></div>
   <button class="btn-add" onclick="addSearch()">＋ 新增一組搜尋</button>
 
-  <div class="section-title">檢查設定</div>
-  <div class="field">
-    <label>檢查頻率</label>
-    <div class="cron-presets">
-      <button class="preset-btn" onclick="setPreset(this, '*/15 * * * *')">每 15 分鐘</button>
-      <button class="preset-btn active" onclick="setPreset(this, '*/30 * * * *')">每 30 分鐘</button>
-      <button class="preset-btn" onclick="setPreset(this, '0 * * * *')">每 1 小時</button>
-      <button class="preset-btn" onclick="setPreset(this, '0 9,13,18,22 * * *')">每天 4 次</button>
-    </div>
-    <input type="text" id="cronSchedule" value="*/30 * * * *">
-  </div>
+  <div class="section-title">其他設定</div>
   <div class="field">
     <label>每次檢查搜尋結果的前幾筆</label>
     <input type="number" id="maxListings" value="30" min="1" max="100">
@@ -204,20 +186,27 @@
       <div class="field">
         <label>591 搜尋網址 <span class="badge-required">必填</span></label>
         <input type="text" class="s-url" placeholder="https://rent.591.com.tw/list?region=21&...">
+      </div>
+      <div class="field">
+        <label>檢查頻率</label>
+        <select class="s-cron-preset">
+          <option value="*/15 * * * *">每 15 分鐘</option>
+          <option value="*/30 * * * *" selected>每 30 分鐘</option>
+          <option value="0 * * * *">每 1 小時</option>
+          <option value="0 */2 * * *">每 2 小時</option>
+          <option value="0 9,13,18,22 * * *">每天 9、13、18、22 點</option>
+          <option value="custom">自訂（cron 格式）</option>
+        </select>
+        <input type="text" class="s-cron" placeholder="例：*/20 8-23 * * *（早上 8 點到晚上 11 點每 20 分鐘）" style="display:none;margin-top:8px;">
       </div>`;
+    const preset = item.querySelector('.s-cron-preset');
+    preset.onchange = () => {
+      item.querySelector('.s-cron').style.display = preset.value === 'custom' ? 'block' : 'none';
+    };
     item.querySelector('.btn-remove').onclick = () => { item.remove(); renumber(); };
     list.appendChild(item);
     renumber();
   }
-
-  function setPreset(btn, value) {
-    document.querySelectorAll('.preset-btn').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    document.getElementById('cronSchedule').value = value;
-  }
-  document.getElementById('cronSchedule').addEventListener('input', () => {
-    document.querySelectorAll('.preset-btn').forEach(b => b.classList.remove('active'));
-  });
 
   function flag(el, invalid) {
     if (!invalid) return false;
@@ -238,7 +227,11 @@
       const urlEl = item.querySelector('.s-url');
       bad = flag(emailEl, !emailEl.value.trim()) || bad;
       bad = flag(urlEl, !/^https:\/\/rent\.591\.com\.tw\//.test(urlEl.value.trim())) || bad;
-      return { name, email: emailEl.value.trim(), url: urlEl.value.trim() };
+      const preset = item.querySelector('.s-cron-preset').value;
+      const cronEl = item.querySelector('.s-cron');
+      const cron = preset === 'custom' ? cronEl.value.trim() : preset;
+      if (preset === 'custom') bad = flag(cronEl, cron.split(/\s+/).length !== 5) || bad;
+      return { name, email: emailEl.value.trim(), url: urlEl.value.trim(), cron };
     });
     if (bad) return;
 
@@ -257,9 +250,9 @@
       lines.push(`SEARCH_${n}_NAME=${s.name}`);
       lines.push(`SEARCH_${n}_URL="${s.url}"`);
       lines.push(`SEARCH_${n}_EMAIL=${s.email}`);
+      lines.push(`SEARCH_${n}_CRON=${s.cron}`);
     });
-    lines.push('', '# ── 檢查設定 ──────────────────────');
-    lines.push(`CRON_SCHEDULE=${document.getElementById('cronSchedule').value.trim() || '*/30 * * * *'}`);
+    lines.push('', '# ── 其他設定 ──────────────────────');
     lines.push(`MAX_LISTINGS=${document.getElementById('maxListings').value || '30'}`);
 
     document.getElementById('outputBox').textContent = lines.join('\n');

@@ -6,6 +6,8 @@ const { launchBrowser, fetchListings } = require('./scraper');
 const { notifyNewListings, sendStartupNotify } = require('./notifier');
 const { loadSeen, saveSeen, filterNewListings, markAsSeen } = require('./storage');
 
+const DEFAULT_CRON = process.env.CRON_SCHEDULE || '*/30 * * * *';
+
 function loadSearches() {
   const searches = [];
   for (const [key, url] of Object.entries(process.env)) {
@@ -17,6 +19,7 @@ function loadSearches() {
       name: process.env[`SEARCH_${n}_NAME`] || `搜尋 ${n}`,
       url,
       email: process.env[`SEARCH_${n}_EMAIL`] || '',
+      cron: process.env[`SEARCH_${n}_CRON`] || DEFAULT_CRON,
     });
   }
   return searches.sort((a, b) => a.n - b.n);
@@ -28,9 +31,8 @@ const CONFIG = {
   emailUser: process.env.EMAIL_USER || '',
   emailPass: process.env.EMAIL_PASS || '',
 
-  searches:     loadSearches(),
-  maxListings:  parseInt(process.env.MAX_LISTINGS || '30'),
-  cronSchedule: process.env.CRON_SCHEDULE || '*/30 * * * *',
+  searches:    loadSearches(),
+  maxListings: parseInt(process.env.MAX_LISTINGS || '30'),
 };
 
 // Keyed by recipient + URL: changing either starts a fresh baseline for that search.
@@ -39,9 +41,8 @@ const searchKey = s => `${s.email}|${s.url}`;
 function logConfig() {
   console.log('\n=== 591 租屋通知工具 ===');
   console.log(`寄件信箱：${CONFIG.emailUser || '未設定 ✗'}`);
-  console.log(`排程：${CONFIG.cronSchedule}`);
   for (const s of CONFIG.searches) {
-    console.log(`[${s.name}] → ${s.email}`);
+    console.log(`[${s.name}] → ${s.email}（排程：${s.cron}）`);
     console.log(`    ${s.url}`);
   }
   console.log('========================\n');
@@ -54,8 +55,8 @@ function validateConfig() {
   for (const s of CONFIG.searches) {
     if (!/^https:\/\/rent\.591\.com\.tw\//.test(s.url)) errors.push(`SEARCH_${s.n}_URL 不是 591 租屋網址`);
     if (!s.email) errors.push(`請設定 SEARCH_${s.n}_EMAIL`);
+    if (!cron.validate(s.cron)) errors.push(`SEARCH_${s.n} 的排程格式不正確：${s.cron}`);
   }
-  if (!cron.validate(CONFIG.cronSchedule)) errors.push(`CRON_SCHEDULE 格式不正確：${CONFIG.cronSchedule}`);
   return errors;
 }
 
@@ -83,40 +84,44 @@ async function checkSearch(browser, search, seen) {
   }
 }
 
-let running = false;
+// Checks run one at a time so two searches never write seen.json concurrently.
+let queue = Promise.resolve();
+const pending = new Set();
 
-async function checkAll() {
-  if (running) {
-    console.log('上一次檢查還沒結束，略過這次');
-    return;
+function runSearch(search) {
+  if (pending.has(search.n)) {
+    console.log(`[${search.name}] 上一次檢查還沒結束，略過這次`);
+    return queue;
   }
-  running = true;
-  console.log(`[${new Date().toLocaleString('zh-TW')}] 開始檢查 ${CONFIG.searches.length} 組搜尋...`);
+  pending.add(search.n);
 
-  let browser;
-  try {
-    const keys = new Set(CONFIG.searches.map(searchKey));
-    const seen = loadSeen();
-    for (const key of Object.keys(seen)) {
-      if (!keys.has(key)) delete seen[key];
+  queue = queue.then(async () => {
+    console.log(`[${new Date().toLocaleString('zh-TW')}] [${search.name}] 開始檢查...`);
+    let browser;
+    try {
+      browser = await launchBrowser();
+      const seen = loadSeen();
+      await checkSearch(browser, search, seen);
+      saveSeen(seen);
+    } catch (err) {
+      console.error(`  [${search.name}] 錯誤：${err.message}`);
+    } finally {
+      if (browser) await browser.close();
+      pending.delete(search.n);
     }
+    // Space out back-to-back checks so 591 isn't hit in a burst.
+    await new Promise(r => setTimeout(r, 3000));
+  });
+  return queue;
+}
 
-    browser = await launchBrowser();
-    for (const [i, search] of CONFIG.searches.entries()) {
-      if (i > 0) await new Promise(r => setTimeout(r, 3000));
-      try {
-        await checkSearch(browser, search, seen);
-      } catch (err) {
-        console.error(`  [${search.name}] 錯誤：${err.message}`);
-      }
-    }
-    saveSeen(seen);
-  } catch (err) {
-    console.error('檢查時發生錯誤:', err.message);
-  } finally {
-    if (browser) await browser.close();
-    running = false;
+function pruneRemovedSearches() {
+  const keys = new Set(CONFIG.searches.map(searchKey));
+  const seen = loadSeen();
+  for (const key of Object.keys(seen)) {
+    if (!keys.has(key)) delete seen[key];
   }
+  saveSeen(seen);
 }
 
 async function main() {
@@ -128,15 +133,20 @@ async function main() {
     process.exit(1);
   }
 
+  pruneRemovedSearches();
+
   if (process.argv.includes('--once')) {
-    await checkAll();
+    CONFIG.searches.forEach(runSearch);
+    await queue;
     return;
   }
 
   await sendStartupNotify(CONFIG);
-  await checkAll();
-  cron.schedule(CONFIG.cronSchedule, checkAll, { timezone: 'Asia/Taipei' });
-  console.log(`\n排程已啟動（${CONFIG.cronSchedule}），按 Ctrl+C 停止\n`);
+  for (const search of CONFIG.searches) {
+    runSearch(search);
+    cron.schedule(search.cron, () => runSearch(search), { timezone: 'Asia/Taipei' });
+  }
+  console.log('\n排程已啟動，按 Ctrl+C 停止\n');
 }
 
 main().catch(err => {
